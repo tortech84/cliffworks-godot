@@ -31,6 +31,11 @@ func _init() -> void:
 	quit(1 if fails else 0)
 
 func check_level(l: Dictionary) -> void:
+	var used := []
+	for k in ["oven", "mill", "spring"]:
+		if l.has(k):
+			check(not l[k] in used, l.id + ": bir katta tek yapı olur")
+			used.append(l[k])
 	var t := Time.get_ticks_msec()
 	var r := Solver.solve(l, Rules.initial(l))
 	var ms := Time.get_ticks_msec() - t
