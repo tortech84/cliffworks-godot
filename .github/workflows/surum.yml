@@ -1,0 +1,80 @@
+# Ana dala her gönderimde test eder, derler ve "Cliffworks <sürüm>" sayfasına
+# Cliffworks-<sürüm>.apk ile Windows zip'ini koyar. Sürüm project.godot'tan okunur.
+name: Sürüm
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+concurrency:
+  group: surum
+env:
+  GODOT_VERSION: "4.8"
+jobs:
+  surum:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: android-actions/setup-android@v3
+        with: { packages: "platform-tools platforms;android-36 build-tools;36.1.0" }
+      - name: Godot
+        run: |
+          base=https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable
+          t=~/.local/share/godot/export_templates/${GODOT_VERSION}.stable
+          mkdir -p ~/godot "$t"
+          curl -fsSL -o ~/g.zip "$base/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          curl -fsSL -o ~/t.tpz "$base/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          unzip -q ~/g.zip -d ~/godot
+          unzip -qj ~/t.tpz 'templates/android*' 'templates/windows_release_x86_64*' templates/version.txt -d "$t"
+          rm ~/g.zip ~/t.tpz
+          echo "GODOT=$HOME/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64" >> "$GITHUB_ENV"
+      - name: Sürüm numarası
+        run: |
+          V=$(sed -n 's/^config\/version="\(.*\)"/\1/p' project.godot)
+          test -n "$V"
+          echo "V=$V" >> "$GITHUB_ENV"
+          sed -i "s/^version\/code=.*/version\/code=$((100 + GITHUB_RUN_NUMBER))/" export_presets.cfg
+      - name: Test
+        run: |
+          "$GODOT" --headless --path . --import
+          "$GODOT" --headless --path . -s tests/run.gd
+      - name: Derle
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          k="$RUNNER_TEMP/imza.keystore"
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$k"
+            echo "NOT=" >> "$GITHUB_ENV"
+          else
+            KEYSTORE_PASSWORD=$(openssl rand -hex 16)
+            keytool -genkeypair -keystore "$k" -alias upload -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Cliffworks deneme" -storepass "$KEYSTORE_PASSWORD" -keypass "$KEYSTORE_PASSWORD"
+            echo "NOT=Bu derleme geçici anahtarla imzalandı. Kurmadan önce telefondaki eski sürümü kaldırın." >> "$GITHUB_ENV"
+          fi
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PATH="$k"
+          export GODOT_ANDROID_KEYSTORE_RELEASE_USER=upload
+          export GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD="$KEYSTORE_PASSWORD"
+          sh tools/build.sh
+          rm -f "$k"
+          bt="$ANDROID_HOME/build-tools/36.1.0"
+          "$bt/apksigner" verify "build/Cliffworks-$V.apk"
+          "$bt/aapt2" dump badging "build/Cliffworks-$V.apk" | grep "versionName='$V'"
+          (cd build && zip -q "Cliffworks-$V-windows.zip" "Cliffworks-$V".exe $(ls "Cliffworks-$V.pck" 2>/dev/null))
+      - name: Yayımla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          body="$(git log -1 --format=%s) ($(git rev-parse --short HEAD))"$'\n\n'"$NOT"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            gh release edit "v$V" --title "Cliffworks $V" --notes "$body"
+          else
+            gh release create "v$V" --target "$GITHUB_SHA" --prerelease --title "Cliffworks $V" --notes "$body"
+          fi
+          gh release upload "v$V" "build/Cliffworks-$V.apk" "build/Cliffworks-$V-windows.zip" --clobber
